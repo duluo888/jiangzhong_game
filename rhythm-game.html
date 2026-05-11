@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>节奏方块</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #f5f0e8;
+    overflow: hidden;
+    font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+  canvas { display: block; }
+
+  #ui-layer {
+    position: fixed; top: 0; left: 0; width: 100%;
+    pointer-events: none; z-index: 10;
+  }
+  #score-panel {
+    display: flex; justify-content: center; align-items: center;
+    gap: 50px; padding: 16px;
+  }
+  .stat { text-align: center; }
+  .stat-label {
+    color: rgba(100, 100, 120, 0.7);
+    font-size: 12px; letter-spacing: 2px;
+  }
+  .stat-value {
+    color: #3a3a50;
+    font-size: 32px; font-weight: 700;
+  }
+  .stat-value.combo-color {
+    color: #e8596a;
+  }
+
+  .overlay {
+    position: fixed; inset: 0;
+    background: rgba(245, 240, 232, 0.88);
+    display: none; flex-direction: column;
+    justify-content: center; align-items: center;
+    z-index: 100;
+  }
+  .overlay.show { display: flex; }
+  .overlay-title {
+    font-size: 48px; font-weight: 900; margin-bottom: 16px;
+  }
+  .overlay-stats {
+    color: rgba(60, 60, 80, 0.8); font-size: 17px;
+    margin-bottom: 32px; text-align: center; line-height: 2.2;
+  }
+  .overlay-btn {
+    pointer-events: all;
+    background: linear-gradient(135deg, #6c5ce7, #a855f7);
+    color: white; border: none; padding: 14px 48px;
+    font-size: 18px; border-radius: 50px; cursor: pointer;
+    font-weight: 700; letter-spacing: 2px;
+    box-shadow: 0 4px 24px rgba(108, 92, 231, 0.35);
+    transition: transform 0.15s;
+  }
+  .overlay-btn:hover { transform: scale(1.06); }
+
+  #hint {
+    position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%);
+    color: rgba(120, 120, 150, 0.5); font-size: 14px;
+    letter-spacing: 2px; pointer-events: none; z-index: 10;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="ui-layer">
+  <div id="score-panel">
+    <div class="stat">
+      <div class="stat-label">得分</div>
+      <div class="stat-value" id="score">0</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">剩余</div>
+      <div class="stat-value" id="blocks-left">30</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">连击</div>
+      <div class="stat-value combo-color" id="combo-display">0</div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="victory-overlay">
+  <div class="overlay-title" style="color:#e8a020;">通关!</div>
+  <div class="overlay-stats" id="victory-stats"></div>
+  <button class="overlay-btn" onclick="restartGame()">再来一次</button>
+</div>
+
+<div class="overlay" id="gameover-overlay">
+  <div class="overlay-title" style="color:#d04040;">游戏结束</div>
+  <div class="overlay-stats" id="gameover-stats"></div>
+  <button class="overlay-btn" onclick="restartGame()">重新开始</button>
+</div>
+
+<div id="hint">方块持续下落 — 将鼠标移到方块尾部消除它</div>
+
+<script src="config.js"></script>
+<script>
+// ═══════════════════════════════════════════════════════════
+//  兜底配置（若 config.js 加载失败则使用此默认值）
+// ═══════════════════════════════════════════════════════════
+var CFG = (typeof CONFIG !== 'undefined') ? CONFIG : {
+  lanes: 12,
+  totalBlocks: 30,
+  minBlockHeight: 80,
+  maxBlockHeightRatio: 0.35,
+  blockWidthRatio: 0.72,
+  blockCornerRadius: 6,
+  tailRatio: 0.28,
+  shrinkSpeed: 220,
+  minBlockRemaining: 8,
+  clearParticleCount: 30,
+  comboTimeout: 900,
+  comboLevelInterval: 1.0,
+  depthStep: 20,
+  initialBlockTopRatio: 0.06,
+  gameOverBottomRatio: 0.95,
+  baseScorePerSecond: 120,
+  comboMultiplierStep: 0.5,
+  clearBonus: 300,
+  laneDividerColor: 'rgba(160, 190, 220, 0.35)',
+  laneDividerDash: [4, 16],
+  backgroundColor: '#f5f0e8',
+  fallSpeed: 110,          // ★ 方块持续下落速度 (px/s)，随进度递增
+  fallSpeedMax: 250,       // ★ 最大下落速度
+  fallSpeedStep: 4,        // ★ 每消除一个方块，下落速度增加量
+  laneColors: [
+    '#e8596a','#f08c3c','#e8b820','#4cb868','#4098d8',
+    '#5c6cf0','#b050e0','#e05898','#38b8a0','#d8b820',
+    '#e87070','#6098e8'
+  ]
+};
+
+// ═══════════════════════════════════════════════════════════
+//  DOM 引用
+// ═══════════════════════════════════════════════════════════
+var canvas = document.getElementById('game');
+var ctx = canvas.getContext('2d');
+
+var scoreEl       = document.getElementById('score');
+var blocksLeftEl  = document.getElementById('blocks-left');
+var comboDisplayEl = document.getElementById('combo-display');
+var victoryOverlay = document.getElementById('victory-overlay');
+var victoryStats  = document.getElementById('victory-stats');
+var gameoverOverlay = document.getElementById('gameover-overlay');
+var gameoverStats = document.getElementById('gameover-stats');
+var hintEl        = document.getElementById('hint');
+
+// ═══════════════════════════════════════════════════════════
+//  游戏状态
+// ═══════════════════════════════════════════════════════════
+var W, H, laneW;
+var score           = 0;
+var blocksCleared   = 0;
+var comboLevel      = 0;     // 当前连击等级
+var maxCombo        = 0;     // 本局最大连击
+var currentBlock    = null;  // 当前正在下落的方块
+var particles       = [];
+var floatingTexts   = [];
+var prevBlockTop    = null;  // 上一个方块消除时的顶部Y坐标
+var gameRunning     = false;
+var hoverTime       = 0;     // 当前方块累计悬停时间
+var hoverGraceTimer = 0;     // 离开尾部宽限计时
+var isHovering      = false;
+var shakeAmount     = 0;
+var mouseX = -100, mouseY = -100;
+var currentFallSpeed = 0;    // 当前下落速度（随进度增加）
+
+// ═══════════════════════════════════════════════════════════
+//  工具函数
+// ═══════════════════════════════════════════════════════════
+function rand(min, max) { return Math.random() * (max - min) + min; }
+function randInt(min, max) { return Math.floor(rand(min, max + 1)); }
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/** 将 hex 颜色朝白色方向提亮 */
+function lightenColor(hex, amount) {
+  if (hex.charAt(0) !== '#') {
+    // 兼容 rgb 输入
+    var m = hex.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+    if (!m) return hex;
+    var cr = parseInt(m[1]), cg = parseInt(m[2]), cb = parseInt(m[3]);
+    return 'rgb(' +
+      Math.min(255, Math.floor(cr + (255 - cr) * amount)) + ',' +
+      Math.min(255, Math.floor(cg + (255 - cg) * amount)) + ',' +
+      Math.min(255, Math.floor(cb + (255 - cb) * amount)) + ')';
+  }
+  var r = parseInt(hex.slice(1, 3), 16);
+  var g = parseInt(hex.slice(3, 5), 16);
+  var b = parseInt(hex.slice(5, 7), 16);
+  return 'rgb(' +
+    Math.min(255, Math.floor(r + (255 - r) * amount)) + ',' +
+    Math.min(255, Math.floor(g + (255 - g) * amount)) + ',' +
+    Math.min(255, Math.floor(b + (255 - b) * amount)) + ')';
+}
+
+// ═══════════════════════════════════════════════════════════
+//  粒子 & 浮动文字
+// ═══════════════════════════════════════════════════════════
+function spawnParticles(x, y, color, count) {
+  for (var i = 0; i < count; i++) {
+    var angle = rand(-Math.PI * 0.6, -Math.PI * 0.4);
+    var speed = rand(80, 320);
+    particles.push({
+      x: x, y: y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1, decay: rand(1.8, 3.0),
+      size: rand(2, 5), color: color
+    });
+  }
+}
+
+function spawnFloatingText(x, y, text, color) {
+  floatingTexts.push({
+    x: x, y: y, text: text, color: color,
+    life: 1, decay: 1.6
+  });
+}
+
+// ═══════════════════════════════════════════════════════════
+//  生成方块 — 方块从指定位置开始持续下落
+// ═══════════════════════════════════════════════════════════
+function spawnBlock() {
+  if (blocksCleared >= CFG.totalBlocks) { endGame(true); return; }
+
+  var lane = randInt(0, CFG.lanes - 1);
+  var maxH = Math.min(CFG.maxBlockHeightRatio * H, H * 0.4);
+  var h    = rand(CFG.minBlockHeight, Math.max(CFG.minBlockHeight + 10, maxH));
+  var w    = laneW * CFG.blockWidthRatio;
+  var x    = lane * laneW + (laneW - w) / 2;
+
+  // ★ 方块起始 Y：第一个从屏幕 ~6% 处开始，后续从上一次消除位置开始
+  var startY;
+  if (prevBlockTop === null) {
+    startY = H * CFG.initialBlockTopRatio;
+  } else {
+    // 下一方块底部 ≥ 上一方块顶部 → 从上一方块顶部位置开始
+    startY = prevBlockTop;
+  }
+
+  // 方块还没出生就已经超出底部 → 游戏结束
+  if (startY + h > H * CFG.gameOverBottomRatio) {
+    endGame(false);
+    return;
+  }
+
+  var color = CFG.laneColors[lane];
+
+  currentBlock = {
+    lane: lane,
+    x: x, y: startY,
+    w: w, h: h,
+    originalH: h,
+    color: color,
+    tailColor: lightenColor(color, 0.35),
+    // 记录本次方块的出生 Y（顶部位置），消除后传给下一个方块
+    spawnTop: startY
+  };
+
+  // 当前下落速度 = 基础速度 + 已消除数 × 增量
+  currentFallSpeed = CFG.fallSpeed + blocksCleared * CFG.fallSpeedStep;
+  if (currentFallSpeed > CFG.fallSpeedMax) currentFallSpeed = CFG.fallSpeedMax;
+
+  hoverTime = 0;
+  hoverGraceTimer = 0;
+  isHovering = false;
+  hintEl.style.opacity = '0.5';
+}
+
+// ═══════════════════════════════════════════════════════════
+//  消除当前方块 → 生成下一个
+// ═══════════════════════════════════════════════════════════
+function clearBlock() {
+  var b = currentBlock;
+  if (!b) return;
+
+  spawnParticles(b.x + b.w / 2, b.y + b.h / 2, b.color, CFG.clearParticleCount);
+  spawnFloatingText(b.x + b.w / 2, b.y + b.h / 2, 'CLEAR!', '#4cb868');
+
+  score += CFG.clearBonus;
+  blocksCleared++;
+
+  // ★ 记录消除位置，下一方块从该位置继续
+  prevBlockTop = b.spawnTop;
+
+  currentBlock = null;
+  hoverTime = 0;
+  hoverGraceTimer = 0;
+  isHovering = false;
+  hintEl.style.opacity = '0';
+
+  updateUI();
+
+  // 短暂间隔后生成下一方块
+  setTimeout(function() {
+    if (gameRunning) spawnBlock();
+  }, 180);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  游戏结束 / 通关
+// ═══════════════════════════════════════════════════════════
+function endGame(isVictory) {
+  gameRunning = false;
+  hintEl.style.opacity = '0';
+
+  if (isVictory) {
+    victoryStats.innerHTML =
+      '最终得分<br><span style="font-size:42px;color:#e8a020;font-weight:900;">' + score + '</span><br><br>' +
+      '最大连击<br><span style="font-size:28px;color:#f08c3c;font-weight:700;">' + maxCombo + '</span><br><br>' +
+      '全部消除 <span style="color:#4cb868;font-weight:700;">' + blocksCleared + '</span> / ' + CFG.totalBlocks + ' 个方块';
+    victoryOverlay.classList.add('show');
+  } else {
+    gameoverStats.innerHTML =
+      '最终得分<br><span style="font-size:42px;color:#3a3a50;font-weight:900;">' + score + '</span><br><br>' +
+      '最大连击<br><span style="font-size:28px;color:#f08c3c;font-weight:700;">' + maxCombo + '</span><br><br>' +
+      '已消除 <span style="color:#d04040;font-weight:700;">' + blocksCleared + '</span> / ' + CFG.totalBlocks + ' 个方块';
+    gameoverOverlay.classList.add('show');
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  重新开始
+// ═══════════════════════════════════════════════════════════
+function restartGame() {
+  score = 0; blocksCleared = 0; comboLevel = 0; maxCombo = 0;
+  currentBlock = null; particles = []; floatingTexts = [];
+  prevBlockTop = null; gameRunning = true;
+  shakeAmount = 0; hoverTime = 0; hoverGraceTimer = 0; isHovering = false;
+  currentFallSpeed = CFG.fallSpeed;
+  victoryOverlay.classList.remove('show');
+  gameoverOverlay.classList.remove('show');
+  updateUI();
+  spawnBlock();
+}
+
+function updateUI() {
+  scoreEl.textContent = score;
+  blocksLeftEl.textContent = CFG.totalBlocks - blocksCleared;
+  comboDisplayEl.textContent = comboLevel;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  画布尺寸
+// ═══════════════════════════════════════════════════════════
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  laneW = W / CFG.lanes;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  渲染
+// ═══════════════════════════════════════════════════════════
+
+function drawLaneDividers() {
+  ctx.strokeStyle = CFG.laneDividerColor;
+  ctx.lineWidth = 1;
+  ctx.setLineDash(CFG.laneDividerDash);
+  ctx.beginPath();
+  for (var i = 1; i < CFG.lanes; i++) {
+    var x = i * laneW;
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawBlock(b) {
+  var x = b.x, y = b.y, w = b.w, h = b.h;
+  var tailH = h * CFG.tailRatio;
+  var r = CFG.blockCornerRadius;
+
+  // 光晕
+  ctx.shadowColor = b.color;
+  ctx.shadowBlur = 12;
+
+  // 主体渐变
+  var bodyGrad = ctx.createLinearGradient(x, y, x, y + h - tailH);
+  bodyGrad.addColorStop(0, b.color);
+  bodyGrad.addColorStop(1, lightenColor(b.color, 0.1));
+  ctx.fillStyle = bodyGrad;
+  roundRect(x, y, w, h - tailH, r);
+  ctx.fill();
+
+  // 尾部渐变
+  var tailBright = isHovering ? 0.55 : 0.35;
+  var tailColorNow = lightenColor(b.color, tailBright);
+  var tailGrad = ctx.createLinearGradient(x, y + h - tailH, x, y + h);
+  tailGrad.addColorStop(0, tailColorNow);
+  tailGrad.addColorStop(1, lightenColor(b.color, tailBright + 0.15));
+  ctx.fillStyle = tailGrad;
+  roundRect(x, y + h - tailH, w, tailH, r);
+  ctx.fill();
+
+  // 尾部底边发光
+  ctx.shadowColor = tailColorNow;
+  ctx.shadowBlur = isHovering ? 36 : 16;
+  ctx.fillStyle = isHovering ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.22)';
+  roundRect(x, y + h - 3, w, 5, 3);
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+
+  // 边框
+  ctx.strokeStyle = 'rgba(0,0,0,0.1)';
+  ctx.lineWidth = 1.5;
+  roundRect(x, y, w, h, r);
+  ctx.stroke();
+
+  // 分隔虚线
+  ctx.strokeStyle = isHovering ? 'rgba(0,0,0,0.25)' : 'rgba(0,0,0,0.12)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 6]);
+  ctx.beginPath();
+  ctx.moveTo(x + 5, y + h - tailH);
+  ctx.lineTo(x + w - 5, y + h - tailH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 提示文字
+  var pulse = Math.sin(performance.now() / 400) * 0.3 + 0.7;
+  ctx.fillStyle = 'rgba(255,255,255,' + (pulse * (isHovering ? 0.8 : 0.5)) + ')';
+  ctx.font = Math.min(14, tailH * 0.42) + 'px "Segoe UI", "PingFang SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(isHovering ? '✦ 消除中 ✦' : '▼ 尾部 ▼', x + w / 2, y + h - tailH / 2);
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+
+function drawParticles() {
+  for (var i = 0; i < particles.length; i++) {
+    var p = particles[i];
+    ctx.fillStyle = p.color.replace(')', ', ' + p.life + ')').replace('rgb', 'rgba');
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawFloatingTexts() {
+  for (var i = 0; i < floatingTexts.length; i++) {
+    var ft = floatingTexts[i];
+    ctx.fillStyle = ft.color.replace(')', ', ' + ft.life + ')').replace('rgb', 'rgba');
+    ctx.font = 'bold 16px "Segoe UI", "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(ft.text, ft.x, ft.y);
+  }
+}
+
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  // 米白色背景
+  ctx.fillStyle = CFG.backgroundColor;
+  ctx.fillRect(0, 0, W, H);
+
+  // 微弱水平线
+  ctx.strokeStyle = 'rgba(180,180,200,0.10)';
+  ctx.lineWidth = 0.5;
+  for (var gy = 0; gy < H; gy += 40) {
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(W, gy);
+    ctx.stroke();
+  }
+
+  // 浅蓝色通道分隔虚线
+  drawLaneDividers();
+
+  // 当前下落中的方块
+  if (currentBlock) {
+    drawBlock(currentBlock);
+  }
+
+  // 特效
+  drawParticles();
+  drawFloatingTexts();
+}
+
+// ═══════════════════════════════════════════════════════════
+//  游戏逻辑更新 — ★ 核心：方块持续下落 + 悬停缩小
+// ═══════════════════════════════════════════════════════════
+function update(dt) {
+  if (!gameRunning) return;
+
+  if (currentBlock) {
+    var b = currentBlock;
+
+    // ── ★ 方块持续向下移动 ★ ──
+    b.y += currentFallSpeed * dt;
+
+    // ── 检测鼠标是否在尾部区域内 ──
+    var tailTop    = b.y + b.h * (1 - CFG.tailRatio);
+    var tailBottom = b.y + b.h;
+    var inTail = mouseX >= b.x && mouseX <= b.x + b.w &&
+                 mouseY >= tailTop && mouseY <= tailBottom;
+
+    if (inTail) {
+      // ── 悬停在尾部 → 缩小方块（同时方块仍在持续下落） ──
+      isHovering = true;
+      hoverGraceTimer = 0;
+      hoverTime += dt;
+
+      // 连击等级（每秒升一级）
+      comboLevel = Math.floor(hoverTime / CFG.comboLevelInterval) + 1;
+      if (comboLevel > maxCombo) maxCombo = comboLevel;
+
+      // 持续计分
+      var mult = 1 + (comboLevel - 1) * CFG.comboMultiplierStep;
+      score += CFG.baseScorePerSecond * mult * dt;
+
+      // 缩小方块（shrinkSpeed > fallSpeed 保证能追上）
+      b.h -= CFG.shrinkSpeed * dt;
+
+      // 粒子效果
+      if (Math.random() < 0.55) {
+        spawnParticles(mouseX, mouseY, b.tailColor, 2);
+      }
+
+      // 方块被完全消除
+      if (b.h <= CFG.minBlockRemaining) {
+        clearBlock();
+      }
+
+      updateUI();
+
+    } else {
+      // ── 鼠标离开了尾部 ──
+      isHovering = false;
+      if (comboLevel > 0) {
+        hoverGraceTimer += dt;
+        if (hoverGraceTimer > CFG.comboTimeout / 1000) {
+          comboLevel = 0;
+          hoverTime = 0;
+          updateUI();
+        }
+      }
+    }
+
+    // ── 方块底部超出屏幕 → 游戏结束 ──
+    if (b && b.y + b.h > H) {
+      endGame(false);
+    }
+  }
+
+  // ── 更新粒子 ──
+  for (var i = particles.length - 1; i >= 0; i--) {
+    var p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 180 * dt;
+    p.life -= p.decay * dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // ── 更新浮动文字 ──
+  for (var i = floatingTexts.length - 1; i >= 0; i--) {
+    var ft = floatingTexts[i];
+    ft.y -= 50 * dt;
+    ft.life -= ft.decay * dt;
+    if (ft.life <= 0) floatingTexts.splice(i, 1);
+  }
+
+  // ── 震动衰减 ──
+  if (shakeAmount > 0) shakeAmount = Math.max(0, shakeAmount - 8 * dt);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  游戏主循环
+// ═══════════════════════════════════════════════════════════
+var lastTime = performance.now();
+function gameLoop(time) {
+  var dt = clamp((time - lastTime) / 1000, 0.001, 0.1);
+  lastTime = time;
+
+  update(dt);
+
+  ctx.save();
+  if (shakeAmount > 0.01) {
+    ctx.translate(
+      (Math.random() - 0.5) * shakeAmount * 2,
+      (Math.random() - 0.5) * shakeAmount * 2
+    );
+  }
+  render();
+  ctx.restore();
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  事件监听 — 鼠标 / 触摸
+// ═══════════════════════════════════════════════════════════
+canvas.addEventListener('mousemove', function(e) {
+  mouseX = e.clientX;
+  mouseY = e.clientY;
+});
+canvas.addEventListener('mouseleave', function() {
+  mouseX = -100; mouseY = -100;
+});
+canvas.addEventListener('touchmove', function(e) {
+  e.preventDefault();
+  if (e.touches.length > 0) {
+    mouseX = e.touches[0].clientX;
+    mouseY = e.touches[0].clientY;
+  }
+}, { passive: false });
+canvas.addEventListener('touchstart', function(e) {
+  e.preventDefault();
+  if (e.touches.length > 0) {
+    mouseX = e.touches[0].clientX;
+    mouseY = e.touches[0].clientY;
+  }
+}, { passive: false });
+canvas.addEventListener('touchend', function() {
+  mouseX = -100; mouseY = -100;
+});
+document.addEventListener('touchstart', function(e) {
+  if (e.touches.length > 1) e.preventDefault();
+}, { passive: false });
+window.addEventListener('resize', resize);
+
+// ═══════════════════════════════════════════════════════════
+//  启动
+// ═══════════════════════════════════════════════════════════
+resize();
+restartGame();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
