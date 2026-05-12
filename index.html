@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>12-Lane Tail Tap</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="game-shell">
+      <section class="stage" aria-label="12 lane rhythm game">
+        <canvas id="gameCanvas"></canvas>
+        <div class="hud" aria-live="polite">
+          <div>
+            <span class="hud-label">Score</span>
+            <strong id="score">0</strong>
+          </div>
+          <div>
+            <span class="hud-label">Combo</span>
+            <strong id="combo">0</strong>
+          </div>
+          <div>
+            <span class="hud-label">Speed</span>
+            <strong id="speed">1.0x</strong>
+          </div>
+        </div>
+        <button id="startButton" class="start-button" type="button">Start</button>
+        <div id="resultPanel" class="result-panel" hidden>
+          <strong id="resultTitle">Game Over</strong>
+          <span id="resultText">Score 0</span>
+          <button id="restartButton" type="button">Restart</button>
+        </div>
+      </section>
+    </main>
+    <script src="./game.js"></script>
+  </body>
+</html>
